@@ -1,0 +1,30 @@
+name: Push serverni joylash (Cloudflare)
+on:
+  push:
+    branches: [main]
+    paths: ["worker/**", ".github/workflows/push-server.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kalitlar bormi
+        id: chk
+        env:
+          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$T" ] || [ -z "$A" ]; then
+            echo "CLOUDFLARE_API_TOKEN va CLOUDFLARE_ACCOUNT_ID GitHub secrets'ga qo'shilmagan, joylash o'tkazib yuborildi."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Joylash
+        if: steps.chk.outputs.skip != '1'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker

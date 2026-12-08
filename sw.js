@@ -1,5 +1,5 @@
 /* Talas Grill service worker: ilovani telefonga o'rnatish, internet yo'qda ochish va bildirishnomalar */
-const CACHE = "tg-v1";
+const CACHE = "tg-v2";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./demo/", "./demo/index.html", "./demo/manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/maskable-512.png", "./icons/apple-touch-icon.png"];
 
@@ -28,4 +28,11 @@ self.addEventListener("notificationclick", e => {
     const w = list.find(c => c.url.startsWith(target)) || list[0];
     return w ? w.focus() : self.clients.openWindow(url);
   }));
+});
+/* Push server (Cloudflare) yuborgan bildirishnoma: ilova yopiq yoki boshqa ilova ochiq bo'lsa ham chiqadi */
+self.addEventListener("push", e => {
+  let d = {}; try { d = e.data ? e.data.json() : {}; } catch (er) { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || "Talas Grill", {
+    body: d.body || "", tag: d.tag || "tg", renotify: true, requireInteraction: true,
+    icon: "icons/icon-192.png", badge: "icons/icon-192.png", vibrate: [400, 200, 400, 200, 400], data: { url: d.url || "./" } }));
 });
