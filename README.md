@@ -17,6 +17,18 @@ Qirg'iziston, Talas shahridagi grilxona uchun admin panel. 4 til (o'zbek, rus, i
 - **Kamomad:** kuygan tovuq tandirdan chiqarilganda avtomatik yoziladi (soni × grill narxi oshpaz oyligidan ushlanadi). Direktor kassa kamomadi va boshqa kamomadlarni qo'lda yozadi yoki kechiradi. Har bir xodim o'z kamomadini ko'radi.
 - **Valyuta:** barcha summalar KGS, USD yoki UZS da ko'rinadi.
 
+## Telefonga ilova qilib o'rnatish
+
+Sayt PWA: `manifest.webmanifest`, `icons/`, `sw.js` (bitta service worker ham asosiy sayt, ham `/demo/` uchun).
+
+- **Android (Chrome):** pastda "O'rnatish" tugmasi chiqadi, yoki ⋮ menyu → "Ilovani o'rnatish".
+- **iPhone (Safari):** Ulashish → "Ekranga qo'shish" → "Qo'shish". Bildirishnomalar faqat shu belgidan ochilganda ishlaydi (iOS 16.4+).
+- Oshpazning tandir taymeri: 10 va 5 daqiqa qolganda hamda vaqt tugaganda telefon bildirishnomasi + jiringlash. Taymer ishlayotganda ekran o'chmaydi (Wake Lock).
+- Vaqt: hamma joyda Qirg'iziston vaqti (Bishkek, UTC+6), telefon qaysi mintaqada bo'lishidan qat'i nazar.
+- Xabarlarda rasm (siqilib ~350 KB gacha) va ovozli xabar (60 soniyagacha). Fayllar Firestore'ning `media/` to'plamida saqlanadi.
+- 🔔 → "Eslatma ovozi": jiringlash, tovuq, xo'roz, qo'ng'iroq yoki o'z audio faylingiz, ovoz balandligi. Har bir telefonda alohida.
+- Cheklov: serversiz sayt telefon to'liq uxlab qolganda yoki ilova yopilganda bildirishnoma yubora olmaydi. Buning uchun push-server kerak (masalan, Firebase Blaze + Cloud Functions).
+
 ## Xavfsizlik
 
 Loginlar va parollar bu repozitoriyda **yo'q**. Parollar faqat tuzlangan SHA-256 xesh ko'rinishida claude.ai bazasida saqlanadi va administrator "Sozlamalar" bo'limida almashtiradi.
