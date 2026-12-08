@@ -24,6 +24,9 @@ Sayt PWA: `manifest.webmanifest`, `icons/`, `sw.js` (bitta service worker ham as
 - **Android (Chrome):** pastda "O'rnatish" tugmasi chiqadi, yoki ⋮ menyu → "Ilovani o'rnatish".
 - **iPhone (Safari):** Ulashish → "Ekranga qo'shish" → "Qo'shish". Bildirishnomalar faqat shu belgidan ochilganda ishlaydi (iOS 16.4+).
 - Oshpazning tandir taymeri: 10 va 5 daqiqa qolganda hamda vaqt tugaganda telefon bildirishnomasi + jiringlash. Taymer ishlayotganda ekran o'chmaydi (Wake Lock).
+- Vaqt: hamma joyda Qirg'iziston vaqti (Bishkek, UTC+6), telefon qaysi mintaqada bo'lishidan qat'i nazar.
+- Xabarlarda rasm (siqilib ~350 KB gacha) va ovozli xabar (60 soniyagacha). Fayllar Firestore'ning `media/` to'plamida saqlanadi.
+- 🔔 → "Eslatma ovozi": jiringlash, tovuq, xo'roz, qo'ng'iroq yoki o'z audio faylingiz, ovoz balandligi. Har bir telefonda alohida.
 - Cheklov: serversiz sayt telefon to'liq uxlab qolganda yoki ilova yopilganda bildirishnoma yubora olmaydi. Buning uchun push-server kerak (masalan, Firebase Blaze + Cloud Functions).
 
 ## Xavfsizlik
