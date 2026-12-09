@@ -1,5 +1,5 @@
 /* Talas Grill service worker: ilovani telefonga o'rnatish, internet yo'qda ochish va bildirishnomalar */
-const CACHE = "tg-v2";
+const CACHE = "tg-v3";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./demo/", "./demo/index.html", "./demo/manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/maskable-512.png", "./icons/apple-touch-icon.png"];
 
