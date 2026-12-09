@@ -92,6 +92,14 @@ main{padding-block:18px 60px}
 .chip.done{background:var(--surface2);color:var(--muted);border:1px solid var(--line)}
 .chip.warn{background:var(--warn-soft);color:var(--warn)}
 .chip.bad{background:var(--bad-soft);color:var(--bad)}
+.lc-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+@media (max-width:900px){.lc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.lc{background:var(--surface2);border:1px solid var(--line);border-radius:14px;padding:12px;min-width:0}
+.lc b{display:block;font-size:2rem;line-height:1.15;margin:4px 0}
+.lc.main{background:var(--accent-soft);border-color:var(--accent);grid-column:span 2}
+.lc.main b{font-size:3rem;color:var(--accent)}
+.lc.bad b{color:var(--bad)}
+@media (max-width:900px){.lc.main{grid-column:1/-1}}
 
 /* lists */
 .list{display:flex;flex-direction:column}
@@ -456,6 +464,7 @@ const TABS = [
   ["xabarlar", "Xabarlar va avans", ["direktor", "admin"]],
   ["xabar", "Direktorga xabar", ["kassir"]],
   ["kamomad", "Kamomad", ["kassir", "direktor", "admin"]],
+  ["whatsapp", "WhatsApp hisobot", ["direktor", "admin"]],
   ["chat", "Xabar yuborish", ["kassir", "oshpaz", "omborchi", "direktor", "admin"]],
   ["sozlama", "Sozlamalar", ["admin"]],
 ];
@@ -487,7 +496,7 @@ function money(kgs, cur = S.cur) {
 const moneyAll = kgs => CURS.filter(c => c !== S.cur).map(c => money(kgs, c)).join(" · ");
 
 /* ---------- aggregation ---------- */
-const KEYS = ["sales", "orders", "wages", "checkins", "batches", "stockIn", "pickups", "messages", "expenses", "incomes", "woodIn", "woodUse", "rewards", "losses", "stockOut", "transfers", "marinates", "chats", "adjusts"];
+const KEYS = ["sales", "orders", "wages", "checkins", "batches", "stockIn", "pickups", "messages", "expenses", "incomes", "woodIn", "woodUse", "rewards", "losses", "stockOut", "transfers", "marinates", "chats", "adjusts", "wa"];
 function collect(date) {
   const o = {}; KEYS.forEach(k => o[k] = []);
   for (const [id, l] of S.logs) {
@@ -495,6 +504,7 @@ function collect(date) {
     for (const k of KEYS) for (const x of (l[k] || [])) o[k].push({ ...x, date: l.date, by: l.role, doc: id });
   }
   for (const k of KEYS) o[k].sort((a, b) => a.t - b.t);
+  waMerge(o);
   return o;
 }
 function orderStatus() {
@@ -581,6 +591,118 @@ const stockCount = () => (S.stock && typeof S.stock.count === "number") ? S.stoc
 const kitchenCount = () => (S.kitchen && typeof S.kitchen.count === "number") ? S.kitchen.count : 0;
 async function changeKitchen(delta, note) { S.kitchen = { count: kitchenCount() + delta, updatedAt: Date.now(), note: note || "" }; refresh(); await writeMeta("kitchen", S.kitchen); }
 const woodCount = () => (S.wood && typeof S.wood.amount === "number") ? S.wood.amount : 0;
+
+/* ---------- WhatsApp hisobotlari ----------
+   Sotuvchi panelga kirmaydi, WhatsApp'da yozadi: "sotildi 40, qoldi 15, lavash 10".
+   Yozuvlar kassir kunlik hujjatida "wa" ro'yxatida turadi: {id, t, text, from, src: "paste"|"api", v: {sold, left, lavash, non, sous}}.
+   Kun bo'yicha "sotildi" raqamlari kassadagi sotuvga qo'shiladi (sozlamaga qarab: oxirgi xabar = kun jami yoki har xabar qo'shiladi). */
+function waParse(text) {
+  const KW = [
+    ["lavash", /^(lavash|лаваш)/], ["non", /^(non|нон|нан|хлеб|лепеш)/], ["sous", /^(sous|sos|соус)/],
+    ["left", /^(qol|қол|кол|кал|ост|left)/], ["sold", /^(sot|сот|сат|прод|sold)/],
+  ];
+  const out = {};
+  const clauses = String(text || "").toLowerCase().replace(/ё/g, "е").replace(/ў/g, "у").replace(/[ʻʼ'`‘’]/g, "")
+    .split(/[\n,;!?]+|\.\s+|\s+(?:va|ва|и|жана|ham|хам|ҳам)\s+/);
+  for (const cl of clauses) {
+    const seq = [];
+    for (const tok of cl.match(/\d+|[a-zа-яқғҳңөүұі]+/g) || []) {
+      if (/^\d+$/.test(tok)) { seq.push({ n: Number(tok) }); continue; }
+      const k = KW.find(([, re]) => re.test(tok)); if (k) seq.push({ k: k[0] });
+    }
+    const prod = seq.find(x => ["lavash", "non", "sous"].includes(x.k));
+    if (prod && seq.some(x => x.k === "left")) continue;
+    const items = prod ? seq.filter(x => x.k !== "sold") : seq;
+    if (!items.length) continue;
+    const kwFirst = items[0].k !== undefined;
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i]; if (kwFirst ? a.k === undefined : a.n === undefined) continue;
+      const b = items.slice(i + 1).find(x => (kwFirst ? x.n !== undefined : x.k !== undefined)); if (!b) break;
+      const key = kwFirst ? a.k : b.k, n = kwFirst ? b.n : a.n;
+      if (key && n >= 0 && n <= 5000 && out[key] === undefined) out[key] = n;
+      i = items.indexOf(b);
+    }
+  }
+  return out;
+}
+/* WhatsApp'dan nusxa olingan bir nechta xabar: "[14:32, 09.12.2026] Ali: sotildi 40" yoki "09.12.2026, 14:32 - Ali: ..." */
+function waSplit(raw) {
+  const re1 = /^\[?(\d{1,2}):(\d{2})(?::\d{2})?,\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\]\s*([^:]{1,40}):\s?(.*)$/;
+  const re2 = /^\[?(\d{1,2})[./-](\d{1,2})[./-](\d{2,4}),?\s+(\d{1,2}):(\d{2})(?::\d{2})?\]?\s*(?:-\s*)?([^:]{1,40}):\s?(.*)$/;
+  const out = []; let cur = null;
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    let m = line.match(re1), d = null;
+    if (m) d = { hh: m[1], mi: m[2], dd: m[3], mo: m[4], yy: m[5], who: m[6], txt: m[7] };
+    else if ((m = line.match(re2))) d = { dd: m[1], mo: m[2], yy: m[3], hh: m[4], mi: m[5], who: m[6], txt: m[7] };
+    if (d) {
+      const y = d.yy.length === 2 ? "20" + d.yy : d.yy, key = `${y}-${pad(+d.mo)}-${pad(+d.dd)}`;
+      cur = { t: kgAt(key, 0) + (+d.hh * 60 + +d.mi) * 60000, from: d.who.trim(), text: d.txt }; out.push(cur);
+    } else if (cur) cur.text += "\n" + line;
+    else if (line.trim()) { cur = { t: null, from: "", text: line }; out.push(cur); }
+  }
+  /* Vaqtsiz oddiy matn bitta xabar hisoblanadi */
+  if (out.length && out.every(x => x.t === null)) return [{ t: null, from: "", text: out.map(x => x.text).join("\n") }];
+  return out.filter(x => x.text.trim());
+}
+const waCfg = () => ({ mode: "total", auto: true, ...(cfg().wa || {}) });
+const WA_F = ["sold", "left", "lavash", "non", "sous"];
+const waList = date => { const seen = new Set(); return collect(date).wa.filter(x => !seen.has(x.id) && seen.add(x.id)); };
+/* Bir kunlik WhatsApp sotuvi: kun jami rejimida har mahsulot bo'yicha oxirgi aytilgan son, qo'shish rejimida yig'indisi */
+function waDayItems(list) {
+  const it = { grill: 0, lavash: 0, non: 0, sous: 0 }, add = waCfg().mode === "add";
+  const map = { sold: "grill", lavash: "lavash", non: "non", sous: "sous" };
+  for (const x of list) for (const [f, k] of Object.entries(map)) { const n = x.v && x.v[f]; if (typeof n === "number") it[k] = add ? it[k] + n : n; }
+  return it;
+}
+function waMerge(o) {
+  if (!o.wa.length) return;
+  const seen = new Set(), by = new Map();
+  for (const x of o.wa) { if (seen.has(x.id)) continue; seen.add(x.id); if (!by.has(x.date)) by.set(x.date, []); by.get(x.date).push(x); }
+  const p = cfg().prices;
+  for (const [date, list] of by) {
+    const items = waDayItems(list); const total = sum(ITEMS, ([k]) => items[k] * p[k]); if (!total) continue;
+    o.sales.push({ id: "wa-" + date, t: list[list.length - 1].t, items, prices: { ...p }, total, wa: true, date, by: "kassir", doc: null });
+  }
+  o.sales.sort((a, b) => a.t - b.t);
+}
+/* Sotuvchi WhatsApp'da aytgan oxirgi "qoldi" soni */
+function waLeft(date) { const l = waList(date || dkey()).filter(x => x.v && typeof x.v.left === "number"); return l.length ? { n: l[l.length - 1].v.left, t: l[l.length - 1].t } : null; }
+async function waSave(e) {
+  const date = dkey(new Date(e.t)); const doc = date + "_kassir";
+  if (waList().some(x => x.id === e.id)) return false;
+  await mutateLog(doc, date, l => { if (!(l.wa || []).some(x => x.id === e.id)) push(l, "wa", e); });
+  return true;
+}
+const waSumText = v => [typeof v.sold === "number" && t("sotildi {0}", v.sold), typeof v.left === "number" && t("qoldi {0}", v.left),
+  typeof v.lavash === "number" && `${t("Lavash")} ${v.lavash}`, typeof v.non === "number" && `${t("Non")} ${v.non}`, typeof v.sous === "number" && `${t("Sous")} ${v.sous}`].filter(Boolean).join(", ");
+/* Push server orqali avtomatik kelgan xabarlarni olish (faqat direktor/admin qurilmasi) */
+let waPulling = false, waLastPull = 0;
+async function waPull(force) {
+  if (waPulling || !isBoss() || !pushOn() || !waCfg().auto || !S.loaded.logs) return;
+  if (!force && Date.now() - waLastPull < 45000) return;
+  waPulling = true; waLastPull = Date.now();
+  try {
+    const url = String(cfg().pushUrl).replace(/\/+$/, ""), hd = { Authorization: "Bearer " + await pushTok(), "Content-Type": "application/json" };
+    const r = await fetch(url + "/wa/inbox", { method: "POST", headers: hd, body: "{}" }); if (!r.ok) return;
+    const items = (await r.json()).items || []; if (!items.length) return;
+    let n = 0;
+    for (const it of items) if (await waSave({ id: "wa-" + it.id, t: it.t, text: String(it.text || "").slice(0, 1000), from: it.name ? `${it.name} (+${it.from})` : "+" + it.from, src: "api", v: it.v && typeof it.v === "object" ? it.v : waParse(it.text) })) n++;
+    await fetch(url + "/wa/ack", { method: "POST", headers: hd, body: JSON.stringify({ ids: items.map(x => x.id) }) });
+    if (n) toast(t("WhatsApp'dan {0} ta xabar panelga yozildi", n));
+  } catch (e) { console.warn("wa", e); } finally { waPulling = false; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) waPull(true); });
+setInterval(() => waPull(), 60000);
+/* Telefonda WhatsApp → Ulashish → Talas Grill: matn ?text= bilan keladi */
+try {
+  const q = new URLSearchParams(location.search), st = [q.get("text"), q.get("title"), q.get("url")].filter(Boolean).join("\n");
+  if (st) { S.shareText = st; history.replaceState(null, "", location.pathname); }
+} catch (e) {}
+function waAfterRefresh() {
+  if (S.shareText && isBoss() && S.tab !== "whatsapp" && !S.shareGo) { S.shareGo = true; setTimeout(() => goTab("whatsapp"), 0); }
+  waPull();
+}
+Object.assign(L, {"WhatsApp hisobot": ["WhatsApp-отчёт", "WhatsApp report", "WhatsApp отчёт"], "Qolgan tovuqlar": ["Остаток кур", "Chickens left", "Калган тооктор"], "panel hisobi": ["расчёт панели", "panel count", "панель эсеби"], "Sotuvchida (pishgan, sotilmagan)": ["У продавца (готовые, не проданы)", "At the seller (cooked, unsold)", "Сатуучуда (бышкан, сатылбаган)"], "Sotuvchi yozdi soat {0} da · panel hisobi: {1} ta": ["Продавец написал в {0} · по панели: {1}", "Seller wrote at {0} · panel count: {1}", "Сатуучу саат {0} да жазды · панель эсеби: {1}"], "Kechadan qolgan + pishgan − sotilgan": ["Со вчера + приготовлено − продано", "From yesterday + cooked − sold", "Кечээтен калган + бышкан − сатылган"], "Oshpazda (xom)": ["У повара (сырые)", "With the cook (raw)", "Ашпозчуда (чийки)"], "Ombordan berilgan": ["Выдано со склада", "Given from stock", "Кампадан берилген"], "Tuzlangan (omborda)": ["Замаринованные (склад)", "Marinated (in stock)", "Туздалган (кампада)"], "Tandirga tayyor": ["Готовы к тандыру", "Ready for the tandoor", "Тандырга даяр"], "Omborda jami": ["Всего на складе", "Total in stock", "Кампада бардыгы"], "Sotuvchi xabarini qo'shish": ["Добавить сообщение продавца", "Add the seller's message", "Сатуучунун билдирүүсүн кошуу"], "Xabar matni": ["Текст сообщения", "Message text", "Билдирүү тексти"], "Raqamlarni ajratish": ["Распознать цифры", "Read the numbers", "Сандарды бөлүп алуу"], "WhatsApp'dan kelganlar": ["Пришло из WhatsApp", "From WhatsApp", "WhatsApp'тан келгендер"], "Sotuvchi qanday yozsin": ["Как писать продавцу", "How the seller should write", "Сатуучу кантип жазсын"], "Sotildi (grill)": ["Продано (гриль)", "Sold (grill)", "Сатылды (гриль)"], "Qoldi (grill)": ["Осталось (гриль)", "Left (grill)", "Калды (гриль)"], "Sotildi": ["Продано", "Sold", "Сатылды"], "Qoldi": ["Осталось", "Left", "Калды"], "Tushum": ["Выручка", "Revenue", "Түшүм"], "sotildi {0}": ["продано {0}", "sold {0}", "сатылды {0}"], "qoldi {0}": ["осталось {0}", "left {0}", "калды {0}"], "avtomatik": ["автоматически", "automatic", "автоматтык"], "qo'lda qo'shilgan": ["добавлено вручную", "added by hand", "кол менен кошулган"], "Bu kuni WhatsApp xabari yo'q.": ["За этот день сообщений WhatsApp нет.", "No WhatsApp messages this day.", "Бул күнү WhatsApp билдирүүсү жок."], "Xabar matnini kiriting.": ["Вставьте текст сообщения.", "Paste the message text.", "Билдирүү текстин киргизиңиз."], "Panelga yozish ({0} ta xabar)": ["Записать в панель ({0} сообщ.)", "Save to the panel ({0} messages)", "Панелге жазуу ({0} билдирүү)"], "Saqlandi: {0} ta xabar": ["Сохранено: {0} сообщ.", "Saved: {0} messages", "Сакталды: {0} билдирүү"], "WhatsApp'dan {0} ta xabar panelga yozildi": ["Из WhatsApp записано сообщений: {0}", "{0} WhatsApp messages saved to the panel", "WhatsApp'тан {0} билдирүү жазылды"], "WhatsApp hisobi": ["Учёт из WhatsApp", "WhatsApp counting", "WhatsApp эсеби"]});
 
 /* ---------- writes ---------- */
 const chains = new Map();
@@ -993,6 +1115,7 @@ function illFor(label) {
 /* menyu belgilari */
 const NI = p => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const NAV_ICON = {
+  whatsapp: NI('<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5l1-1.5-2-1-1 1a4 4 0 0 1-2-2l1-1-1-2z"/>'),
   bosh: NI('<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'),
   kassa: NI('<rect x="3" y="10" width="18" height="10" rx="2"/><path d="M7 10V5h10v5M7 14h2M11 14h2M15 14h2"/>'),
   buyurtma: NI('<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/>'),
@@ -1119,7 +1242,7 @@ function refresh() {
     } else r.innerHTML = `<span class="rate muted">${esc(t("Kurs kiritilmagan"))}</span>`;
   }
   if (S.view && S.viewRoot && S.viewRoot.isConnected) S.view.update(S.viewRoot);
-  watchChanges(); pushInit();
+  watchChanges(); pushInit(); waAfterRefresh();
 }
 function tick() {
   const c = $("#clock"); if (c) { const d = new Date(); c.textContent = hm(d) + ":" + pad(kd(d).getUTCSeconds()); }
@@ -1913,7 +2036,7 @@ function heroHtml(ds) {
     <div class="hero-art" aria-hidden="true">${ILL.tandoor}${ILL.grill}</div>`;
 }
 VIEWS.bosh = {
-  html: () => `<div class="grid"><section class="hero c12" id="d-hero"></section><div class="c12 grid" id="d-kpi" style="grid-column:span 12"></div>
+  html: () => `<div class="grid"><section class="hero c12" id="d-hero"></section><section class="card c12" id="d-left"></section><div class="c12 grid" id="d-kpi" style="grid-column:span 12"></div>
     <div class="c6" id="d-recon"></div>
     <div class="card c6"><div class="card-h"><h2>${E("Tandirda hozir")}</h2></div><div id="d-cook" style="display:flex;flex-direction:column;gap:10px"></div></div>
     <div class="card c6"><div class="card-h"><h2>${E("Sotuvlar (vaqti bilan)")}</h2><b id="d-rev"></b></div><div class="list" id="d-sales" style="max-height:420px;overflow:auto"></div></div>
@@ -1922,6 +2045,7 @@ VIEWS.bosh = {
   update(root) {
     const ds = dayStats(dkey()), cs = cashState(), st = orderStatus(), c = cfg();
     $("#d-hero", root).innerHTML = heroHtml(ds);
+    $("#d-left", root).innerHTML = leftCardInner();
     $("#d-kpi", root).innerHTML =
       kpi(E("Bugun pishirildi"), esc(t("{0} ta", ds.cooked)), ds.cookingQty ? esc(t("+ {0} ta tandirda", ds.cookingQty)) : E("Tandir bo'sh"), "stripe-acc") +
       kpi(E("Bugun sotildi"), esc(t("{0} ta", ds.sold)), `${E("Lavash")} ${ds.extras.lavash} · ${E("Non")} ${ds.extras.non} · ${E("Sous")} ${ds.extras.sous}`) +
@@ -1941,8 +2065,84 @@ VIEWS.bosh = {
     const box = $("#d-cook", root); const sig = cooking.map(b => b.id).join(",");
     if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = cookingList(cooking, false); $$("[data-timer]", box).forEach(updTimer); }
     $("#d-rev", root).textContent = money(ds.revenue);
-    $("#d-sales", root).innerHTML = ds.c.sales.length ? ds.c.sales.slice().reverse().map(s => `<div class="li"><span class="t">${hm(s.t)}</span><span style="flex:1;min-width:0">${esc(itemsText(s.items))}</span><b>${money(s.total)}</b></div>`).join("") : `<div class="empty">${E("Bugun hali sotuv yo'q.")}</div>`;
+    $("#d-sales", root).innerHTML = ds.c.sales.length ? ds.c.sales.slice().reverse().map(s => `<div class="li"><span class="t">${hm(s.t)}</span><span style="flex:1;min-width:0">${esc(itemsText(s.items))}${s.wa ? ' <span class="chip acc">WhatsApp</span>' : ""}</span><b>${money(s.total)}</b></div>`).join("") : `<div class="empty">${E("Bugun hali sotuv yo'q.")}</div>`;
     $("#d-orders", root).innerHTML = ds.c.orders.length ? ds.c.orders.slice().sort((a, b) => a.ready.localeCompare(b.ready)).map(o => `<div class="li"><span class="t">${esc(o.ready)}</span><span style="flex:1">${esc(t("{0} ta", o.qty))}${o.note ? ` · <span class="muted">${esc(o.note)}</span>` : ""}</span>${orderChip(o.id, st)}</div>`).join("") : `<div class="empty">${E("Bugun buyurtma yo'q.")}</div>`;
+  },
+};
+
+/* QOLGAN TOVUQLAR kartasi (Bosh sahifa va WhatsApp bo'limi) */
+function leftCardInner() {
+  const ds = dayStats(dkey()), wl = waLeft();
+  const main = wl ? wl.n : Math.max(0, ds.left);
+  const cell = (label, v, sub, cls = "") => `<div class="lc ${cls}"><div class="label">${label}</div><b>${esc(String(v))}</b><div class="small muted">${sub || "&nbsp;"}</div></div>`;
+  return `<div class="card-h"><h2>${E("Qolgan tovuqlar")}</h2>${wl ? `<span class="chip ready">WhatsApp · ${hm(wl.t)}</span>` : `<span class="chip done">${E("panel hisobi")}</span>`}</div>
+    <div class="lc-grid">` +
+    cell(E("Sotuvchida (pishgan, sotilmagan)"), main, wl ? esc(t("Sotuvchi yozdi soat {0} da · panel hisobi: {1} ta", hm(wl.t), Math.max(0, ds.left))) : E("Kechadan qolgan + pishgan − sotilgan"), "main") +
+    cell(E("Tandirda hozir"), ds.cookingQty, "&nbsp;") +
+    cell(E("Oshpazda (xom)"), kitchenCount(), E("Ombordan berilgan")) +
+    cell(E("Tuzlangan (omborda)"), marLeft(), E("Tandirga tayyor")) +
+    cell(E("Omborda jami"), stockCount(), stockCount() < cfg().perTandoor ? E("Kam qoldi!") : "&nbsp;", stockCount() < cfg().perTandoor ? "bad" : "") +
+    `</div>`;
+}
+
+/* WHATSAPP HISOBOT (direktor, admin) */
+const waHash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+VIEWS.whatsapp = {
+  html: () => `<div class="grid">
+    <section class="card c12" id="w-left"></section>
+    <div class="card c7"><div class="card-h"><h2>${E("Sotuvchi xabarini qo'shish")}</h2></div>
+      <p class="small muted" style="margin:0 0 8px">${E("WhatsApp'da sotuvchi xabarini bosib turing → Nusxa olish, keyin shu yerga qo'ying. Android'da: xabarni bosib turing → Ulashish → Talas Grill, matn o'zi tushadi.")}</p>
+      <div class="field"><label class="label" for="w-txt">${E("Xabar matni")}</label><textarea id="w-txt" rows="5" placeholder="${E("Masalan: sotildi 40, qoldi 15, lavash 10")}"></textarea></div>
+      <div class="row"><select id="w-day" aria-label="${E("Sana")}">${daysBack(3).reverse().map(d => `<option value="${d}">${dayLabel(d)} ${wd(d)}</option>`).join("")}</select><button class="btn" type="button" id="w-parse" style="flex:1">${E("Raqamlarni ajratish")}</button></div>
+      <div id="w-prev"></div><div class="err" id="w-err"></div></div>
+    <div class="card c5"><div class="card-h"><h2>${E("WhatsApp'dan kelganlar")}</h2><select id="w-lday" aria-label="${E("Sana")}">${daysBack(14).reverse().map(d => `<option value="${d}">${dayLabel(d)} ${wd(d)}</option>`).join("")}</select></div>
+      <div id="w-sum" class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px"></div><div class="list" id="w-list" style="max-height:460px;overflow:auto"></div></div>
+    <div class="card c12"><h2>${E("Sotuvchi qanday yozsin")}</h2>
+      <p style="margin:0 0 6px">${E("Bir xabarda raqam va so'z yonma-yon bo'lsin. Masalan:")} <b>sotildi 40, qoldi 15, lavash 10, non 5</b></p>
+      <p class="small muted" style="margin:0 0 6px">${E("Ruscha va qirg'izcha ham tushunadi: «продано 40, осталось 15», «сатылды 40, калды 15». \"Qoldi\" — sotuvchida qolgan pishgan grill.")}</p>
+      <p class="small muted" style="margin:0" id="w-mode"></p><p class="small muted" style="margin:6px 0 0" id="w-auto"></p></div></div>`,
+  bind(root) {
+    const prev = $("#w-prev", root), err = $("#w-err", root);
+    const show = () => {
+      err.textContent = ""; const raw = $("#w-txt", root).value; const msgs = waSplit(raw);
+      if (!msgs.length) { prev.innerHTML = ""; err.textContent = t("Xabar matnini kiriting."); return; }
+      const day = $("#w-day", root).value;
+      this.msgs = msgs.slice(0, 30).map(m => ({ ...m, v: waParse(m.text), t: m.t || (day === dkey() ? Date.now() : kgAt(day, 21)) }));
+      prev.innerHTML = this.msgs.map((m, i) => `<div class="card" style="margin-top:10px;padding:10px;background:var(--surface2)" data-wi="${i}">
+        <div class="small muted" style="white-space:pre-wrap;margin-bottom:6px">${m.from ? `<b>${esc(m.from)}</b> · ` : ""}${dayLabel(dkey(new Date(m.t)))} ${hm(m.t)} — ${esc(m.text.slice(0, 300))}</div>
+        <div class="row" style="flex-wrap:wrap">${WA_F.map(f => `<div class="field" style="min-width:80px;flex:1"><label class="label">${E({ sold: "Sotildi (grill)", left: "Qoldi (grill)", lavash: "Lavash", non: "Non", sous: "Sous" }[f])}</label><input type="number" min="0" max="5000" inputmode="numeric" data-wf="${f}" value="${typeof m.v[f] === "number" ? m.v[f] : ""}"></div>`).join("")}</div>
+        ${Object.keys(m.v).length ? "" : `<div class="small" style="color:var(--warn)">${E("Raqam topilmadi. Kerak bo'lsa qo'lda yozing, bo'sh qolsa saqlanmaydi.")}</div>`}</div>`).join("") +
+        `<button class="btn primary" type="button" id="w-save" style="margin-top:10px;width:100%">${esc(t("Panelga yozish ({0} ta xabar)", this.msgs.length))}</button>`;
+    };
+    $("#w-parse", root).onclick = show;
+    if (S.shareText) { $("#w-txt", root).value = S.shareText; S.shareText = null; S.shareGo = false; show(); }
+    prev.addEventListener("click", async e => {
+      if (!e.target.closest("#w-save")) return; e.target.disabled = true; let n = 0;
+      for (const box of $$("[data-wi]", prev)) {
+        const m = this.msgs[+box.dataset.wi]; const v = {};
+        $$("[data-wf]", box).forEach(i => { if (i.value !== "") v[i.dataset.wf] = Math.max(0, Math.min(5000, Math.round(Number(i.value) || 0))); });
+        if (!Object.keys(v).length) continue;
+        const id = "wp-" + waHash(dkey(new Date(m.t)) + "|" + (m.from || "") + "|" + m.text + "|" + JSON.stringify(v));
+        if (await waSave({ id, t: m.t, text: m.text.slice(0, 1000), from: m.from || "", src: "paste", v, by: S.session.role })) n++;
+      }
+      prev.innerHTML = ""; $("#w-txt", root).value = "";
+      toast(n ? t("Saqlandi: {0} ta xabar", n) : t("Yangi raqam yo'q (avval saqlangan bo'lishi mumkin)."), n ? "" : "err");
+    });
+    $("#w-lday", root).onchange = () => this.update(root);
+    root.addEventListener("click", async e => {
+      const b = e.target.closest("[data-wdel]"); if (!b) return;
+      const x = waList().find(y => y.id === b.dataset.wdel); if (!x) return;
+      await mutateLog(x.doc, x.date, l => { l.wa = (l.wa || []).filter(y => y.id !== x.id); }); toast(t("O'chirildi"));
+    });
+  },
+  update(root) {
+    $("#w-left", root).innerHTML = leftCardInner();
+    const d = $("#w-lday", root).value || dkey(), list = waList(d), it = waDayItems(list), wl = waLeft(d);
+    const chip = (l, v) => `<span class="chip acc">${esc(l)}: ${esc(String(v))}</span>`;
+    $("#w-sum", root).innerHTML = list.length ? chip(t("Sotildi"), it.grill) + (wl ? chip(t("Qoldi"), `${wl.n} (${hm(wl.t)})`) : "") + (it.lavash ? chip(t("Lavash"), it.lavash) : "") + (it.non ? chip(t("Non"), it.non) : "") + (it.sous ? chip(t("Sous"), it.sous) : "") + chip(t("Tushum"), money(sum(ITEMS, ([k]) => it[k] * cfg().prices[k]))) : "";
+    $("#w-list", root).innerHTML = list.length ? list.slice().reverse().map(x => `<div class="li" style="align-items:flex-start"><span class="t">${hm(x.t)}</span><span style="flex:1;min-width:0"><b>${esc(waSumText(x.v || {}) || "—")}</b><div class="small muted" style="white-space:pre-wrap">${x.from ? esc(x.from) + ": " : ""}${esc(String(x.text || "").slice(0, 200))}</div><span class="chip done">${x.src === "api" ? E("avtomatik") : E("qo'lda qo'shilgan")}</span></span><button class="btn sm" data-wdel="${esc(x.id)}" aria-label="${E("O'chirish")}">✕</button></div>`).join("") : `<div class="empty">${E("Bu kuni WhatsApp xabari yo'q.")}</div>`;
+    $("#w-mode", root).textContent = waCfg().mode === "add" ? t("Hisob: har bir xabardagi \"sotildi\" soni qo'shiladi (Sozlamalarda o'zgartiriladi).") : t("Hisob: oxirgi xabardagi \"sotildi\" — kun boshidan jami deb olinadi (Sozlamalarda o'zgartiriladi).");
+    $("#w-auto", root).textContent = pushOn() && waCfg().auto ? t("Avtomatik ulanish yoqilgan: sotuvchi WhatsApp raqamimizga yozsa, xabar shu yerga o'zi tushadi.") : t("Avtomatik ulanish o'chiq: xabarni nusxa olib qo'ying yoki Ulashish orqali yuboring.");
   },
 };
 
@@ -2012,7 +2212,8 @@ VIEWS.jurnal = {
   update(root) {
     const d = S.jurnalDate, ds = dayStats(d), c = ds.c; const ev = [];
     c.checkins.forEach(x => ev.push([x.t, t("Sotuvchi ishga keldi"), "", "checkins", x.id, x.doc]));
-    c.sales.forEach(x => ev.push([x.t, t("Sotuv") + ": " + itemsText(x.items), money(x.total), "sales", x.id, x.doc]));
+    c.sales.filter(x => !x.wa).forEach(x => ev.push([x.t, t("Sotuv") + ": " + itemsText(x.items), money(x.total), "sales", x.id, x.doc]));
+    c.wa.forEach(x => ev.push([x.t, "WhatsApp: " + (waSumText(x.v || {}) || "—") + " · " + String(x.text || "").slice(0, 80), "", "wa", x.id, x.doc]));
     c.orders.forEach(x => ev.push([x.t, t("Buyurtma: {0} ta, soat {1} ga", x.qty, x.ready) + (x.note ? " (" + x.note + ")" : ""), "", "orders", x.id, x.doc]));
     c.batches.forEach(x => { ev.push([x.t, t("Tandirga qo'yildi: {0} ta, {1} daqiqa", x.qty, x.dur), "", "batches", x.id, x.doc]); if (x.doneAt) ev.push([x.doneAt, t("Tandirdan chiqdi: {0} ta", outQty(x)), "", "batches", x.id, x.doc]); });
     c.stockIn.forEach(x => ev.push([x.t, t("Omborga kirim: {0} ta", x.qty) + (x.marinated ? " · " + t("Marinadlandi (tuzlandi)") : ""), "", "stockIn", x.id, x.doc]));
@@ -2068,6 +2269,10 @@ VIEWS.sozlama = {
       <div class="field"><label class="label" for="z-purl">${E("Manzil")}</label><input id="z-purl" type="url" placeholder="https://talas-grill-push.….workers.dev" autocomplete="off"></div>
       <div class="small muted" id="z-pst"></div>
       <div class="row"><button class="btn" type="button" id="z-ptest">${E("Tekshirish")}</button><button class="btn primary">${E("Saqlash")}</button></div></form>` : ""}
+    <form class="card c6" id="z-wa"><h2>${E("WhatsApp hisobi")}</h2>
+      <div class="field"><label class="label" for="z-wam">${E("Sotuvchi \"sotildi\" deb yozgan son")}</label><select id="z-wam"><option value="total">${E("Kun boshidan jami (oxirgi xabar hisoblanadi)")}</option><option value="add">${E("Har xabar alohida (hammasi qo'shiladi)")}</option></select></div>
+      ${FB ? `<label class="row" style="gap:8px;align-items:center"><input type="checkbox" id="z-waa"> ${E("Push serverdagi WhatsApp xabarlarini avtomatik olish")}</label>` : ""}
+      <button class="btn primary">${E("Saqlash")}</button></form>
     <form class="card c6" id="z-pw"><h2>${E("Parolni almashtirish")}</h2>
       ${FB ? `<p class="muted small" style="margin:0">${E("Bu yerda o'zingizning parolingiz almashadi. Boshqa xodimlar parolini Firebase konsolida (Authentication → Users) almashtiring.")}</p>` : ""}
       <div class="row"><div class="field"${FB ? " hidden" : ""}><label class="label" for="z-user">${E("Login")}</label><select id="z-user">${Object.keys(ROLES).map(r => `<option value="${r}">${r} · ${E(ROLES[r])}</option>`).join("")}</select></div>
@@ -2092,6 +2297,9 @@ VIEWS.sozlama = {
     ITEMS.forEach(([k]) => $("#z-" + k, root).value = c.prices[k]);
     $("#z-cook", root).value = c.cookRate; $("#z-wage", root).value = c.sellerWage; $("#z-per", root).value = c.perTandoor; $("#z-dur", root).value = c.durDefault; $("#z-lead", root).value = c.orderLead; $("#z-low", root).value = c.lowStock; $("#z-wu", root).value = c.woodUnit; $("#z-wl", root).value = c.woodLow;
     if (S.rates) { $("#z-kgs", root).value = S.rates.usdKgs; $("#z-uzs", root).value = Math.round(S.rates.usdUzs); }
+    { const w = waCfg(); $("#z-wam", root).value = w.mode; const a = $("#z-waa", root); if (a) a.checked = !!w.auto;
+      $("#z-wa", root).onsubmit = async e => { e.preventDefault(); const next = structuredClone(S.settings || {}); const a2 = $("#z-waa", root);
+        next.wa = { mode: $("#z-wam", root).value === "add" ? "add" : "total", auto: a2 ? a2.checked : waCfg().auto }; S.settings = next; refresh(); await writeMeta("settings", next); toast(t("Sozlamalar saqlandi")); waPull(true); }; }
     const pf = $("#z-push", root);
     if (pf) {
       $("#z-purl", root).value = cfg().pushUrl || "";
